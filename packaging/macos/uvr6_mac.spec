@@ -18,7 +18,7 @@ Notes:
 """
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_submodules, collect_dynamic_libs
 
 ROOT = Path(SPECPATH).parent.parent
 
@@ -36,12 +36,21 @@ if signalsmith.is_file():
 hiddenimports = collect_submodules("uvr6") + [
     "uvr6.models.installer",   # imported by name in uvr6.ui.main_window
     "demucs",                  # Demucs checkpoints name the module
+    "torchvision",             # onnx2pytorch imports it; its compiled
+                               # operators (_C_stable.so, the nms kernel)
+                               # must ship, otherwise frozen MDX-Net
+    "torchvision.transforms",  # fails at import: nms does not exist
 ]
+
+# torchvision's compiled operators live in extension libraries that the
+# automatic dependency scan misses, so collect them explicitly.
+tv_binaries = collect_dynamic_libs("torchvision")
 
 a = Analysis(
     [str(ROOT / "packaging" / "macos" / "uvr6_mac.py")],
     pathex=[str(ROOT)],
     datas=datas,
+    binaries=tv_binaries,
     hiddenimports=hiddenimports,
     excludes=[
         "tkinter",
