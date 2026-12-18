@@ -43,8 +43,17 @@ hiddenimports = collect_submodules("uvr6") + [
 ]
 
 # torchvision's compiled operators live in extension libraries that the
-# automatic dependency scan misses, so collect them explicitly.
-tv_binaries = collect_dynamic_libs("torchvision")
+# automatic dependency scan misses (they are dlopen'ed by path via
+# _get_extension_path, not imported), so collect them explicitly. The
+# destination must be the torchvision package dir where the loader looks.
+import torchvision as _torchvision
+
+_tv_dir = Path(_torchvision.__file__).parent
+tv_binaries = collect_dynamic_libs("torchvision") + [
+    (str(_tv_dir / name), "torchvision")
+    for name in ("_C_stable.so", "image_stable.so")
+    if (_tv_dir / name).is_file()
+]
 
 a = Analysis(
     [str(ROOT / "packaging" / "macos" / "uvr6_mac.py")],
