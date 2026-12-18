@@ -146,7 +146,14 @@ def resolve_language(setting: str) -> str:
     if name in languages:
         return name
     short = name.split("_")[0]
-    return short if short in languages else DEFAULT_LANGUAGE
+    if short in languages:
+        return short
+    # no exact or base match: take the first shipped language with the same base
+    # ("zh_SG" against a shipped "zh_CN", say), so the OS language still leads
+    for code in languages:
+        if code.split("_")[0] == short:
+            return code
+    return DEFAULT_LANGUAGE
 
 
 def current_language() -> str:
@@ -162,6 +169,7 @@ def install_translator(app: QCoreApplication, language: str) -> bool:
     global _current_language
     remove_translators(app)
     code = resolve_language(language)
+    log.info("language: setting=%s, OS reports %s, resolved %s", language, QLocale.system().name(), code)
     _current_language = DEFAULT_LANGUAGE
     if code == DEFAULT_LANGUAGE:
         return False
