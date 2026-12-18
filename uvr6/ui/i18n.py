@@ -126,7 +126,7 @@ def available_languages() -> dict[str, str]:
 # España": a plain name reads better, and the Spanish is for every Spanish speaker,
 # not only Spain.
 LANGUAGE_NAMES = {"en": "English", "es": "Español", "fr": "Français", "de": "Deutsch", "it": "Italiano",
-                  "pt": "Português", "ja": "日本語", "ko": "한국어", "zh": "中文", "ru": "Русский"}
+                  "pt": "Português", "ja": "日本語", "ko": "한국어", "zh": "中文", "zh_CN": "简体中文", "zh_TW": "繁體中文", "ru": "Русский"}
 
 
 def language_name(code: str) -> str:

@@ -371,7 +371,16 @@ def main(argv: list[str] | None = None) -> int:
     # opened) finishes before the interpreter tears the modules down
     from uvr6.ui.workers import wait_for_background
 
-    wait_for_background()
+    if not wait_for_background():
+        # something still runs past the grace period (a slow catalog fetch on a poor network, say).
+        # The interpreter's teardown destroys the running QThread and Qt answers with a fatal
+        # "QThread: Destroyed while thread is still running" abort (a crash report on every such
+        # quit). Everything the user sees was saved by the window's closeEvent already, so leave
+        # without the interpreter's teardown: the thread dies with the process and the exit is quiet.
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
     return code
 
 

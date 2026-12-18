@@ -28,8 +28,11 @@ claim:
     cuda (ROCm too,     VR 1 and MDXC 1 on every       VR 2 / 4 / 8 / 16 and       Throughput: assumed
     torch calls it      tier (UVR5's default)          MDXC 1 / 2 / 4 / 8 by tier
     cuda)                                              (low / mid / high / max)
-    mps                 the user's own batch sizes     VR 2, MDXC 1, every tier    not measured: a large batch
-                                                                                   can be slower than batch 1
+    mps                 VR 2, every tier; MDXC the     VR 4, MDXC 1, every tier    VR: measured on an M4 Mac
+                        user's own batch sizes                                     Mini (16 GB). Batch 4 was
+                                                                                   the fastest of 1 / 2 / 4 / 8
+                                                                                   and batch 8 was far slower.
+                                                                                   MDXC: not measured
     directml           the user's own batch sizes     VR 2, MDXC 1                not measured, and its memory is
                                                                                    not probed (tier mid)
     default (a backend  the user's own batch sizes     VR 2, MDXC 1                not measured
@@ -113,7 +116,15 @@ VR_BATCH = {
     # than UVR5. The speed is Maximum Throughput's.
     BACKEND_CUDA: {PROFILE_AUTO: {TIER_LOW: 1, TIER_MID: 1, TIER_HIGH: 1, TIER_MAX: 1},
                    PROFILE_THROUGHPUT: {TIER_LOW: 2, TIER_MID: 4, TIER_HIGH: 8, TIER_MAX: 16}},
-    BACKEND_MPS: _unmeasured(2),
+    BACKEND_MPS: {
+        # measured on an M4 Mac Mini (16 GB unified memory, tools/perf/smoke_hardware.py):
+        # batch 4 was the fastest of 1 / 2 / 4 / 8 (3.18 s against 3.65 s at batch 1 on a
+        # 30 second clip) and batch 8 was far slower (18.15 s). Auto takes a modest 2,
+        # the Throughput row takes the measured fastest 4. The outputs of every batch were
+        # identical to batch 1 and agreed with the CPU.
+        PROFILE_AUTO: _every_tier(2),
+        PROFILE_THROUGHPUT: _every_tier(4),
+    },
     BACKEND_DIRECTML: _unmeasured(2),
     BACKEND_DEFAULT: _unmeasured(2),
 }
@@ -132,7 +143,7 @@ AUTO_HEADROOM = 0.5         # Auto raises a batch above one only while at least 
 # Guide show it, so a user on Apple Silicon knows why Auto leaves the batch sizes alone). English
 # here (the Process Log), the Settings Guide shows tr(policy).
 POLICY_NOTES = {
-    BACKEND_MPS: tr_noop("batching on Apple Silicon is not measured yet"),
+    BACKEND_MPS: tr_noop("the VR batch on Apple Silicon is measured; the chunked family keeps your batch sizes"),
     BACKEND_DIRECTML: tr_noop("batching on DirectML is not measured"),
     BACKEND_DEFAULT: tr_noop("batching on this backend is not measured"),
 }

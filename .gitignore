@@ -1,0 +1,18 @@
+# build artifacts and local run state
+build/
+dist/
+*.spec.bak
+signalsmith_stretch
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# downloaded models (keep the folder layout out of git)
+models/
+
+# os noise
+.DS_Store
+Thumbs.db
