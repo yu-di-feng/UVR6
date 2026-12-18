@@ -11,6 +11,17 @@ Ultimate Vocal Remover (UVR) separates a song into its parts, such as vocals, in
 
 UVR6 is a complete rewrite of UVR5. It has a new interface, a Download Center with models from across the community, new networks, new Audio Tools, and a Finished Results window where you can listen to your stems and mix them before you save them.
 
+## Changes in This Fork
+
+This fork builds on the upstream UVR6 with:
+
+- **A macOS (Apple Silicon) build.** A one-command PyInstaller build produces a native arm64 `UVR6.app`, with MPS GPU acceleration and the Signalsmith stretch engine bundled.
+- **Simplified Chinese (简体中文).** A complete translation of all 3035 UI strings, including the Help Guide. It follows the system language automatically and can be switched any time in the Settings.
+- **Measured Apple Silicon performance tuning.** The VR batch size on MPS was measured on an M4 Mac Mini (16 GB) with the project's own benchmark: Auto takes 2, Maximum Throughput takes 4. Outputs are identical to batch 1.
+- **A quit crash fix.** Quitting while a slow background fetch (model table refresh) was still running aborted the process with a SIGABRT crash report. The app now leaves quietly once its grace period ends; your settings are saved by then.
+
+See [Building From Source](docs/BUILDING_FROM_SOURCE.md) and the macOS section below for details.
+
 - **Support the Project**
     - [Donate](https://www.buymeacoffee.com/uvr5)
 
@@ -44,9 +55,28 @@ Please Note:
 
 ### Mac and Linux
 
-- **Windows:** available now.
-- **Mac:** follows shortly after.
-- **Linux:** coming after the Mac version.
+- **Windows:** available now (upstream installers).
+- **Mac:** this fork builds and runs UVR6 natively on Apple Silicon (see below). Linux: coming after the Mac version.
+
+## Building UVR6.app for macOS (Apple Silicon)
+
+From the repository root, with a venv that has `requirements/base.txt` and `requirements/macos.txt` installed:
+
+```
+sh packaging/macos/build_macos_app.sh
+```
+
+The script builds the Signalsmith stretch engine, generates the app icon if needed, and runs PyInstaller. The result is `dist/UVR6.app` — a native arm64 bundle you can double-click or copy elsewhere.
+
+What the build sets up for the Mac:
+
+- **MPS GPU acceleration.** torch picks Apple Silicon's MPS backend automatically (GPU Conversion on). Operators MPS does not implement fall back to the CPU instead of failing.
+- **A writable models folder.** Models live in `~/Library/Application Support/UVR/models`, not inside the app bundle. Point at another folder with `UVR_MODELS_DIR` or `--models-dir`.
+- **Signalsmith bundled.** The stretch engine is built once by the script and shipped in the bundle; Rubber Band stays the fallback.
+
+Notes:
+- The app is ad-hoc signed. On another Mac, Gatekeeper may ask you to right-click → Open the first time.
+- To build from a plain source checkout without the app bundle, follow [Building From Source](docs/BUILDING_FROM_SOURCE.md) with the `macos.txt` flavour (`pip install -r requirements/base.txt -r requirements/macos.txt`, then `python run_uvr6.py`).
 
 ### Looking for UVR5?
 
