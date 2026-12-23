@@ -3,3 +3,4 @@
 #   pip install diffq
 pytest>=8
 pytest-timeout>=2.3
+pyinstaller>=6      # packaging/macos/uvr6_mac.spec needs it; runtime requirements don't
