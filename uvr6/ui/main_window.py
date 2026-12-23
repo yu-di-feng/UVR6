@@ -638,6 +638,7 @@ class MainWindow(QMainWindow):
         self._bulletin = ""
         self._update_notice = None      # the newer UVR the update notice offers, once it was read
         self._update_announced = False  # the console said so (once a session)
+        self._fork_announced = False    # and the fork's own release said so (once a session)
         self._update_asking = False     # Check for Updates is waiting for its answer
         self._background_update = None  # (worker, notice) of Update UVR Automatically's download
         self._auto_pending = False      # the update waiting for the close came from that download
@@ -3531,6 +3532,13 @@ class MainWindow(QMainWindow):
                 update = update_check.check()
             except update_check.UpdateCheckError as e:
                 log.info("update check: %s", e)
+            fork = None
+            try:
+                from uvr6 import fork_update
+
+                fork = fork_update.check()
+            except Exception as e:  # noqa: BLE001 (the fork's page is no reason to stop)
+                log.info("fork update check: %s", e)
             try:
                 from uvr6 import app_update
                 from uvr6.version import VERSION
@@ -3539,11 +3547,12 @@ class MainWindow(QMainWindow):
             except Exception as e:  # noqa: BLE001 (an old patch left over is no reason to stop)
                 log.info("old update downloads left: %s", e)
             tables = refresh_model_tables(paths, metadata) if auto_update else {"ok": False, "updated": {}, "errors": {}}
-            return {"bulletin": bulletin, "tables": tables, "update": update}
+            return {"bulletin": bulletin, "tables": tables, "update": update, "fork": fork}
 
         def done(result):
             self._bulletin = result["bulletin"]
             self._update_found(result.get("update"), announce=True)
+            self._fork_update_found(result.get("fork"), announce=True)
             if self.help_window is not None:
                 self.help_window.set_bulletin(self._bulletin)
             if result["tables"].get("updated"):
@@ -3605,6 +3614,40 @@ class MainWindow(QMainWindow):
         timer.timeout.connect(call)
         timer.timeout.connect(timer.deleteLater)
         timer.start(ms)
+
+    def _fork_update_found(self, notice, announce: bool = False) -> None:
+        """What the fork's own release offers. The upstream check above knows only the official download,
+        which ships no Chinese interface and no Apple Silicon tuning, so a fork release newer than this
+        copy is said on the console and offered with a box to its page, once a session."""
+        if notice is None or not announce or self._fork_announced:
+            return
+        self._fork_announced = True
+        from uvr6.version import VERSION
+
+        self.console_note(tr("A newer build of this fork is available: {version} (this copy runs {current}). "
+                             "Download it from {page}").format(version=notice.version, current=VERSION, page=notice.page))
+        self._update_later(self.UPDATE_OFFER_DELAY_MS + 2500, lambda: self._offer_fork_update(notice))
+
+    def _offer_fork_update(self, notice, tries: int = 0) -> None:
+        """The fork's Update Available box, after the upstream box had its turn. It waits as
+        _offer_must_wait says, and asks again at the next start until the copy is updated."""
+        try:
+            self.isVisible()
+        except RuntimeError:
+            return                  # the window is gone
+        if self._offer_must_wait():
+            if tries < self.UPDATE_OFFER_TRIES:
+                self._update_later(self.UPDATE_OFFER_RETRY_MS, lambda: self._offer_fork_update(notice, tries + 1))
+            return
+        from uvr6.version import VERSION
+
+        text = tr("UVR6 {version} is available! (this copy runs {current})\n\nThe fork release ships the Simplified "
+                  "Chinese interface and the tuned Apple Silicon build.\n\nOpen the download page now?").format(
+            version=notice.version, current=VERSION)
+        if QMessageBox.question(self, tr("Update Available"), text, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+            from PySide6.QtGui import QDesktopServices
+
+            QDesktopServices.openUrl(QUrl(notice.page))
 
     def _auto_update_changed(self, on: bool) -> None:
         """Update UVR Automatically ticked during a session: an update already found starts downloading now.
@@ -3848,15 +3891,24 @@ class MainWindow(QMainWindow):
         def work():
             from uvr6 import update_check
 
-            return update_check.check()
+            fork = None
+            try:
+                from uvr6 import fork_update
 
-        def done(notice):
+                fork = fork_update.check()
+            except Exception as e:  # noqa: BLE001 (the fork's page is no reason to stop)
+                log.info("fork update check: %s", e)
+            return {"official": update_check.check(), "fork": fork}
+
+        def done(result):
+            notice = result.get("official")
             self._update_asking = False
             self._update_found(notice)
             if notice is None:
                 QMessageBox.information(over(), tr(S.CHECK_FOR_UPDATES_TEXT), tr("You have the latest version of UVR!"))
-                return
-            self._present_update(notice, over())
+            else:
+                self._present_update(notice, over())
+            self._fork_update_found(result.get("fork"), announce=True)
 
         def fail(_message):
             self._update_asking = False

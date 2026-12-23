@@ -65,7 +65,7 @@ DMG 较大（约 546 MB），网络不稳定时可用 [aria2](https://aria2.gith
 
 ```sh
 brew install aria2
-aria2c -x 16 -s 16 -d ~/downloads https://github.com/yu-di-feng/UVR6/releases/download/v6.0.0-macos-zh/UVR6-macOS-arm64.dmg
+aria2c -x 16 -s 16 -d ~/downloads https://github.com/yu-di-feng/UVR6/releases/download/v6.0.3-zh/UVR6-macOS-arm64.dmg
 ```
 
 - `-x 16 -s 16`：16 个连接、16 段并行，通常比浏览器下载快数倍
