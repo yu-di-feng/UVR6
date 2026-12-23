@@ -59,6 +59,19 @@ sh packaging/macos/build_macos_app.sh
 
 DMG 为标准拖拽安装布局（拖入 Applications 即完成安装）。首次打开如被 Gatekeeper 拦截，右键打开或在系统设置中允许。
 
+#### 命令行高速下载（aria2）
+
+DMG 较大（约 546 MB），网络不稳定时可用 [aria2](https://aria2.github.io/) 多线程断点下载：
+
+```sh
+brew install aria2
+aria2c -x 16 -s 16 -d ~/downloads https://github.com/yu-di-feng/UVR6/releases/download/v6.0.0-macos-zh/UVR6-macOS-arm64.dmg
+```
+
+- `-x 16 -s 16`：16 个连接、16 段并行，通常比浏览器下载快数倍
+- `-d ~/downloads`：保存到 `~/downloads` 目录（可改为任意路径）
+- 中断后重新运行同一命令即可断点续传
+
 ### Windows / 官方 Mac 版
 
 所有官方安装包在上游 [Release 页面](https://github.com/Anjok07/ultimatevocalremovergui/releases/latest)：
