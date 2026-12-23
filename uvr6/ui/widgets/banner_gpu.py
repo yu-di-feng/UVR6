@@ -17,6 +17,10 @@ How it fits in the banner (BannerWidget is what shows where this cannot run):
   same sum in the shader), so they stop and start where they are, with no Python per frame. The
   height of the swing under a job eases the same way (rise_at).
 - A theme change lays a picture of the old look over the new one and fades it out with the window's own fade.
+- When the lines stand still for good (Animate Banner off, Reduce motion, another application in front), the
+  view stops drawing: a picture of its last frame shows in the banner beneath, the same pixels, and nothing is
+  drawn until something moves or changes again (issue 2486: drawn at the screen's rate for ever, the clock's
+  animator kept an idle laptop's graphics card busy).
 - Loaded behind the splash (BannerWidget.attach_gpu, from MainWindow.prepare_settings_guide's place in app.py):
   the QML, the shader and Qt Quick's libraries load there, and a failure leaves the QWidget banner in place.
 
@@ -29,26 +33,56 @@ driver hold the whole card at a low power level, and a separation running beside
 twice as long. Drawn on the built-in chip the lines cost the card nothing. So on a
 notebook with an NVIDIA card and a built-in Intel or AMD chip the lines go to the chip. A desktop keeps Qt's
 choice (no slowdown there), unless its built-in chip drives a screen and its NVIDIA card drives none.
+
+The render thread's clock on macOS (MAC_CLOCK, 14 December 2026, nothing of it runs on Windows): the lines ease
+from an anchor given in the render thread's time, which Python only maps from the computer's time. Qt's default
+animation driver counts one screen interval for each frame drawn, so on a Mac that clock ran fast or slow
+whenever frames did not come at the rate Qt assumed (67 times too fast while the display slept, measured in
+the built app). The lines then waited for a clock that was elsewhere and stood still with everything saying
+they move, some of the time for half an hour. So on macOS the clock follows the computer's time
+(ELAPSED_DRIVER), and it starts again at zero each time the lines are to move from standing still
+(GpuLayer._restart_clock), so nothing depends on what it did while they stood. A restart reaches the render
+thread a frame or two after it is asked for, and until then the old run still writes its reading. So for a
+moment after it (CLOCK_SETTLE_S) the lines are given as standing where they are, whatever the clock reads, and
+only then eased into motion: otherwise a frame could show them somewhere else (measured in the built app).
+
+Qt's other animations on macOS (keep_animations_stepping, 14 December 2026, nothing of it runs on Windows): with
+that driver Qt steps every animation of the application (a list's fade, a new window's fade, the drawers) only
+when the Qt Quick view draws a frame, and asks no timer when the view draws none. The view draws none while the
+lines stand still (Animate Banner off, another application in front), while the main window is covered or
+minimized, and once the layer has let go. A list then stayed at the opacity 0 it is shown at (measured in the
+built app: the border showed, and nothing in it). So on
+macOS a plain timer gives Qt's animations their steps as well, the same call the view makes for each frame. The
+time itself still comes from the driver, the computer's time, so a step more changes no animation's length.
 """
 from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSize, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QImage
+from PySide6.QtWidgets import QWidget
 
 log = logging.getLogger(__name__)
 
 PERIOD = 3600.0             # the render thread's clock runs 0 to PERIOD seconds, then again (banner.qml)
 REANCHOR_S = 600.0          # at a steady speed the anchor moves on this often, so it never nears half a period
+REST_AFTER_S = 1.0          # the lines stood still this long: the view stops drawing (GpuLayer._try_rest)
 QML_DIR = Path(__file__).resolve().parent.parent / "resources" / "banner"
 QML_FILE = QML_DIR / "banner.qml"
 PROVIDER = "uvrbanner"
 SWITCH = "UVR6_BANNER_GPU"
 ADAPTER_SWITCH = "QT_D3D_ADAPTER_INDEX"     # Qt's own: which Direct3D adapter the scene graph draws on
+ELAPSED_DRIVER = "QSG_USE_SIMPLE_ANIMATION_DRIVER"     # Qt's own: animations follow the computer's time
+MAC_CLOCK = sys.platform == "darwin"        # the render thread's clock is kept as the module's text says
+CLOCK_SETTLE_S = 0.06       # macOS: how long the lines are given as standing after the clock started again
+STEP_MS = 16                # macOS: Qt's animations get a step this often from a plain timer (keep_animations_stepping)
+STEP_AWAY_MS = 33           # ... and this often while another application is in front: fewer, and still well inside
+                            # the 50 ms after which the fades call a frame late (state_fade.FRAME_BUDGET_MS)
 NVIDIA = 0x10DE
 BUILT_IN = (0x8086, 0x1002)                 # Intel and AMD: the makers of built-in chips
 MICROSOFT = 0x1414                          # the Basic Render Driver (software)
@@ -271,6 +305,75 @@ class _FirstFrame(QObject):
         self._owner._first_frame()
 
 
+# --- macOS: Qt's animations keep their steps whatever the view draws --------------------------------------------
+_steps = None       # (the timer, the driver's memory, its step), made once. False: it could not be made
+
+
+def _qt_core():
+    """The QtCore library this process runs, opened by the very path it was loaded from (never a second copy)."""
+    import ctypes
+
+    system = ctypes.CDLL(None)
+    system._dyld_image_count.restype = ctypes.c_uint32
+    system._dyld_get_image_name.restype = ctypes.c_char_p
+    system._dyld_get_image_name.argtypes = [ctypes.c_uint32]
+    for index in range(system._dyld_image_count()):
+        name = system._dyld_get_image_name(index)
+        if name and name.rsplit(b"/", 1)[-1] in (b"QtCore", b"libQt6Core.6.dylib"):
+            return ctypes.CDLL(name.decode())
+    return None
+
+
+def keep_animations_stepping() -> bool:
+    """macOS only (MAC_CLOCK). A plain timer steps Qt's animations, as the module's text says. PySide6 has no
+    name for Qt's animation driver, so the two calls are made on QtCore itself: a driver of our own is made
+    (never installed, it only lends its ``advance``), and the timer calls that. True when the timer runs.
+    False (nothing made, nothing changed) where the library or one of the two names is not found: the caller
+    then leaves Qt's default driver in place, which needs none of this."""
+    global _steps
+    if _steps is not None:
+        return bool(_steps)
+    _steps = False
+    app = QGuiApplication.instance()
+    if not MAC_CLOCK or app is None:
+        return False
+    try:
+        import ctypes
+
+        core = _qt_core()
+        if core is None:
+            return False
+        make = core._ZN16QAnimationDriverC1EP7QObject       # QAnimationDriver::QAnimationDriver(QObject *)
+        make.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        make.restype = None
+        advance = core._ZN16QAnimationDriver7advanceEv      # QAnimationDriver::advance()
+        advance.argtypes = [ctypes.c_void_p]
+        advance.restype = None
+        room = ctypes.create_string_buffer(256)             # a QObject is two pointers: room to spare, kept for good
+        make(room, None)
+        timer = QTimer(app)
+        timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer.setInterval(STEP_MS)
+
+        def step() -> None:
+            advance(room)
+
+        def paced(state=None) -> None:
+            # another application in front: the steps come more slowly, and no fade takes one for a late frame
+            active = app.applicationState() == Qt.ApplicationState.ApplicationActive
+            timer.setInterval(STEP_MS if active else STEP_AWAY_MS)
+
+        timer.timeout.connect(step)
+        app.applicationStateChanged.connect(paced)
+        paced()
+        timer.start()
+        _steps = (timer, room, step, paced)
+    except Exception as e:  # noqa: BLE001 (Qt's default driver stays: the lists fade, the lines are as before)
+        log.info("Qt's animations are not stepped by a timer here (%s: %s)", type(e).__name__, e)
+        _steps = False
+    return bool(_steps)
+
+
 class GpuLayer(QObject):
     """The Qt Quick layer of one BannerWidget. ``load`` returns False when it cannot run (the banner then stays
     as it was)."""
@@ -290,6 +393,14 @@ class GpuLayer(QObject):
         self._seen_first = False    # its first frame reached the screen
         self._first_conn = None
         self._first = None
+        self._clock_waits: float | None = None      # macOS: since when a restarted clock is given its moment
+        self._settle: QTimer | None = None
+        if MAC_CLOCK:
+            self._settle = QTimer(self)
+            self._settle.setSingleShot(True)
+            self._settle.setTimerType(Qt.TimerType.PreciseTimer)
+            self._settle.setInterval(int(CLOCK_SETTLE_S * 1000))
+            self._settle.timeout.connect(self._clock_settled)
         self._anchor = (0.0, 0.0, 0.0, 0.0, 0.5)     # (perf_counter, clock, speed before, speed after, ease)
         self._rise = (0.0, 1.0, 1.0, 0.9)            # (perf_counter, from, to, ease)
         self._target = None
@@ -310,6 +421,12 @@ class GpuLayer(QObject):
         self._cover_drop = QTimer(self)
         self._cover_drop.setSingleShot(True)
         self._cover_drop.timeout.connect(self._drop_cover)
+        self._resting = False       # the lines stand still and the view draws nothing: a picture of it shows
+        self._rest_picture: QImage | None = None
+        self._rest_began = 0.0
+        self._rest = QTimer(self)
+        self._rest.setSingleShot(True)
+        self._rest.timeout.connect(self._try_rest)
         self.load_ms = 0.0
 
     # --- loading ---------------------------------------------------------------------------------------------
@@ -318,6 +435,11 @@ class GpuLayer(QObject):
         # the threaded render loop: the lines' animator runs on the render thread (Qt's default on Windows with
         # Direct3D, said here so a driver quirk or another default never moves it to the GUI thread)
         os.environ.setdefault("QSG_RENDER_LOOP", "threaded")
+        if MAC_CLOCK and keep_animations_stepping():
+            # macOS: the animator's clock follows the computer's time, not a count of the frames drawn. Only
+            # with the timer that steps Qt's other animations: with this driver nothing else steps them while
+            # the view draws no frame
+            os.environ.setdefault(ELAPSED_DRIVER, "1")
         display_adapter()
         try:
             from PySide6.QtQuick import QQuickView, QQuickWindow, QSGRendererInterface
@@ -376,8 +498,13 @@ class GpuLayer(QObject):
 
     def close(self) -> None:
         self._let_go_of_frames()
-        for timer in (self._refresh, self._resume, self._reanchor, self._cover_drop):
+        for timer in (self._refresh, self._resume, self._reanchor, self._cover_drop, self._rest):
             timer.stop()
+        if self._settle is not None:
+            self._settle.stop()
+        self._clock_waits = None
+        self._resting = False
+        self._rest_picture = None
         if self.container is not None:
             self.container.hide()
             self.container.setParent(None)
@@ -422,6 +549,48 @@ class GpuLayer(QObject):
             except (RuntimeError, TypeError):
                 pass
 
+    def _restart_clock(self) -> None:
+        """macOS only (MAC_CLOCK). The render thread's clock starts again at zero, and Python's map of it is
+        taken from its first frame, the way the first start does it. Called when the lines stand still and are
+        about to move or to be drawn again: standing lines are drawn the same whatever the clock reads, so
+        nothing shows, and what the clock did while they stood (a hidden view, a covered or minimized window, a
+        sleeping display) no longer matters. Without it they waited for the clock to reach the moment Python
+        named, which could be a long way off."""
+        if self.root is None or not self._started:
+            return
+        self.root.setProperty("go", False)
+        # a stopped animator hands the value it reached back to the item. The next frame would be drawn with
+        # that old reading and the new anchor (the lines somewhere else for one frame, measured), so the item
+        # gets the zero the new run starts from
+        for item in self.root.childItems():
+            if item.property("time") is not None and item.property("fragmentShader") is not None:
+                item.setProperty("time", 0.0)
+        self.root.setProperty("go", True)
+        self._t0 = time.perf_counter()
+        self._seen_first = False
+        if self._first_conn is None and self.view is not None and self._first is not None:
+            self._first_conn = self.view.frameSwapped.connect(self._first.hit, Qt.ConnectionType.QueuedConnection)
+        # The restart reaches the render thread with the view's next synchronization, and until then the old
+        # run goes on writing its reading there (it can overwrite the zero above). So for a moment the lines
+        # are given as standing where they are, whatever the clock reads (_push_anchor), then they go on
+        if self._settle is not None:
+            if self._clock_waits is None:
+                self._clock_waits = self._t0
+            self._settle.start()
+
+    def _clock_settled(self) -> None:
+        """macOS only. The restarted clock has had its moment (CLOCK_SETTLE_S): the lines and the swing go on
+        from where they were given as standing, their anchors moved on by as long as that took."""
+        since, self._clock_waits = self._clock_waits, None
+        if since is None:
+            return
+        waited = time.perf_counter() - since
+        at, c0, v0, v1, ease = self._anchor
+        self._anchor = (at + waited, c0, v0, v1, ease)
+        r_at, r0, r1, r_ease = self._rise
+        self._rise = (r_at + waited, r0, r1, r_ease)
+        self._push_anchor()
+
     def started(self) -> bool:
         return self._started
 
@@ -448,15 +617,24 @@ class GpuLayer(QObject):
     def steer(self, target: float, ease: float) -> None:
         """Ease the lines' speed to ``target`` (0 standing still, 1 full speed) over ``ease`` seconds, from
         where and how fast they go now."""
-        now = time.perf_counter()
         if self._target == target:
+            if target == 0.0:
+                self._rest_soon(0.0)
             return
+        was_resting = self._resting
+        if target > 0.0:
+            self.wake()
+        now = time.perf_counter()
         self._target = target
         c, v = self.clock(now), self.speed(now)
+        if MAC_CLOCK and target > 0.0 and v == 0.0 and not was_resting:
+            self._restart_clock()       # from standing still without a rest (wake did it after a rest)
         if abs(v - target) < 1e-6:
             ease = 1e-4
         self._anchor = (now, c, v, float(target), float(ease))
         self._push_anchor()
+        if target == 0.0:
+            self._rest_soon(ease)
 
     def stand(self) -> None:
         """The lines stand still where they are, at once (Reduce motion, a theme change's pictures)."""
@@ -466,6 +644,76 @@ class GpuLayer(QObject):
         self._anchor = (now, c, 0.0, 0.0, 1e-4)
         self._push_anchor()
         self._sync_now()
+        self._rest_soon(0.0)
+
+    # --- resting: nothing drawn while the lines stand still -------------------------------------------------------
+    def _rest_soon(self, after: float) -> None:
+        """The lines are to stand still: the view rests once they do (``after`` seconds from now, plus a moment)."""
+        if self._target == 0.0 and self.view is not None and not self._resting:
+            self._rest.start(int((max(0.0, float(after)) + REST_AFTER_S) * 1000))
+
+    def _try_rest(self) -> None:
+        """The lines stand still for good: a picture of the view's last frame goes into the banner beneath (the
+        same pixels) and the view is hidden, so the render thread draws nothing until they move again or what
+        the view shows changes (wake)."""
+        if self._resting or self.view is None or self.container is None or self._target != 0.0:
+            return
+        now = time.perf_counter()
+        at, _c0, _v0, v1, ease = self._anchor
+        r_at, _r0, _r1, r_ease = self._rise
+        wait = max(at + ease - now, r_at + r_ease - now, self._held_until - now)
+        if wait > 0.0 or self._cover is not None or self._cover_shown or not self._seen_first:
+            self._rest.start(int((max(0.0, wait) + REST_AFTER_S) * 1000))   # still slowing, easing or fading
+            return
+        if v1 != 0.0:
+            return
+        banner = self.banner
+        window = banner.window()
+        if not banner.isVisible() or (window is not None and window.isMinimized()):
+            return          # nothing is drawn now anyway: tried again when the window shows (steer)
+        if not self.view.isExposed():
+            self._rest.start(int(REST_AFTER_S * 1000))     # the view is about to show: tried again in a moment
+            return
+        try:
+            picture = self.view.grabWindow()
+        except RuntimeError:
+            return
+        dpr = picture.devicePixelRatio() if not picture.isNull() else 0.0
+        if dpr <= 0.0 or abs(picture.width() / dpr - banner.width()) > 1.0 or abs(picture.height() / dpr - banner.height()) > 1.0:
+            self._rest.start(int(REST_AFTER_S * 1000))     # the view has not reached the banner's new size yet
+            return
+        self._rest_picture = picture
+        self._resting = True
+        QWidget.repaint(banner)         # the picture is there beneath before the view goes
+        self.container.hide()
+        self._rest_began = time.perf_counter()
+
+    def wake(self) -> None:
+        """The view draws again: the lines are about to move, or what it shows changes."""
+        self._rest.stop()
+        if not self._resting:
+            return
+        self._resting = False
+        self._rest_picture = None
+        container = self.container
+        if container is not None:
+            container.setGeometry(self.banner.rect())
+            container.show()
+            container.raise_()
+        if MAC_CLOCK:
+            self._restart_clock()       # macOS: no guess at what the clock did meanwhile, it starts again
+        elif self._t0:
+            # hidden, the view's clock stood (measured, tl_bgr1): Python's map of it moves on by as long, so the
+            # lines go on from where they stand when they next move
+            self._t0 += time.perf_counter() - self._rest_began
+        self._push_anchor()
+
+    def resting(self) -> bool:
+        return self._resting
+
+    def rest_picture(self) -> QImage | None:
+        """The view's last frame while it rests (the banner beneath paints it), else None."""
+        return self._rest_picture if self._resting else None
 
     def _move_anchor(self) -> None:
         """At a steady speed the anchor moves on (the same motion), so it never nears half the clock's period."""
@@ -484,14 +732,25 @@ class GpuLayer(QObject):
         current = self.rise(now)
         if abs(self._rise[2] - target) < 1e-6:
             return
+        self.wake()
+        now = time.perf_counter()
+        current = self.rise(now)
         self._rise = (now, current, float(target), float(ease))
         self._push_anchor()
+        self._rest_soon(ease)
 
     def _push_anchor(self) -> None:
         if self.root is None:
             return
         at, c0, v0, v1, ease = self._anchor
         r_at, r0, r1, r_ease = self._rise
+        if self._clock_waits is not None:
+            # macOS, while a restarted clock has its moment (_restart_clock): the lines and the swing are given
+            # as standing where they were when it began, which is drawn the same whatever the clock reads
+            then = self._clock_waits
+            c0, r0 = clock_at(then - at, c0, v0, v1, ease), rise_at(then - r_at, r0, r1, r_ease)
+            v0 = v1 = 0.0
+            r1 = r0
         root = self.root
         root.setProperty("anchorT", self._rt(at))
         root.setProperty("anchorC", c0)
@@ -518,6 +777,7 @@ class GpuLayer(QObject):
         """A theme change: the lines stand where they are now. The first call (``ms`` 0, before the restyle)
         pictures the old look for the cover; the second (the fade's length) lays that picture over the new look
         and fades it out with the window, then the lines gather speed again."""
+        self.wake()
         self.stand()
         if ms <= 0:
             self._cover = self.banner.picture_now()
@@ -572,6 +832,7 @@ class GpuLayer(QObject):
         key = banner.layers_key()
         if not force and key == self._layers_key:
             return
+        self.wake()
         self._layers_key = key
         under, over = banner.layer_pictures()
         self._serial += 1
@@ -583,3 +844,4 @@ class GpuLayer(QObject):
             root.setProperty(name, value)
         root.setProperty("underSource", QUrl(f"image://{PROVIDER}/under?{self._serial}"))
         root.setProperty("overSource", QUrl(f"image://{PROVIDER}/over?{self._serial}"))
+        self._rest_soon(0.0)        # standing lines rest again once the new pictures are drawn

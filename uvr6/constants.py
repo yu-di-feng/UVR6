@@ -177,6 +177,7 @@ BALANCE_VALUES = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
 
 DEMUCS_2_SOURCE = ["instrumental", "vocals"]
 DEMUCS_4_SOURCE = ["drums", "bass", "other", "vocals"]
+DEMUCS_6_SOURCE = ["drums", "bass", "other", "vocals", "guitar", "piano"]
 DEMUCS_2_SOURCE_MAPPER = {INST_STEM: 0, VOCAL_STEM: 1}
 DEMUCS_4_SOURCE_MAPPER = {BASS_STEM: 0, DRUM_STEM: 1, OTHER_STEM: 2, VOCAL_STEM: 3}
 DEMUCS_6_SOURCE_MAPPER = {BASS_STEM: 0, DRUM_STEM: 1, OTHER_STEM: 2, VOCAL_STEM: 3, GUITAR_STEM: 4, PIANO_STEM: 5}
@@ -287,10 +288,13 @@ UNIVERSR_ODE_METHODS = ("euler", "midpoint", "rk4")
 # lower case names
 UNIVERSR_ODE_METHOD_LABELS = {"euler": "Euler", "midpoint": "Midpoint", "rk4": "RK4"}
 # AudioSR: the entry point's whole file pass or its 15 s chunking, what a stereo file's channels are, and the
-# cutoff the low pass front end uses (Auto is the reference's detector)
+# cutoff the low pass front end uses (Auto is the reference's detector). The box lists these and takes any
+# typed frequency (uvr6.settings.frequency)
 AUDIOSR_MODES = ("Chunked", "Whole file")
 AUDIOSR_CHANNEL_MODES = ("Each channel", "Mid and side")
 AUDIOSR_CUTOFFS = ("Auto", "4 kHz", "6 kHz", "8 kHz", "10 kHz", "12 kHz", "16 kHz", "20 kHz")
+# Apollo Restore: where the input is cut before the model hears it, from the same kind of box (Off is UVR5's)
+APOLLO_CUTOFFS = ("Off", "8 kHz", "10 kHz", "12 kHz", "14 kHz", "16 kHz", "17 kHz", "18 kHz", "20 kHz")
 MANUAL_ENSEMBLE_OPTIONS = (MIN_SPEC, MAX_SPEC, AUDIO_AVERAGE, COMBINE_INPUTS)
 MANUAL_ENSEMBLE_OPTIONS_ALL = ENSEMBLE_ALGORITHMS + (COMBINE_INPUTS,)
 TIME_TEXT = "_time_stretched"
@@ -330,8 +334,6 @@ MDX_SEGMENTS = [DEFAULT] + list(range(32, 4000 + 1, 32))
 DEMUD_PHASE_ROTATE = "Phase Rotate"
 DEMUD_PHASE_INVERT = "Phase Remix"
 DEMUD_COMBINE_METHODS = "Combine Methods"
-DEMUD_PHASE_SWAP = "Swap Phase"
-DEMUD_ADJUST_CLIP = "Adjust Clips"
 DEMUD_OPTIONS = (DEMUD_PHASE_ROTATE, DEMUD_PHASE_INVERT, DEMUD_COMBINE_METHODS)
 
 # Align tool mappers
@@ -417,6 +419,18 @@ REG_VOL_COMP = r"^\d+\.\d{1,9}$"
 # ---------------------------------------------------------------- helpers
 
 
+def demucs_output_map(sources) -> dict:
+    """Stem name to row of the separated array, for a Demucs model whose file lists ``sources``
+    (any number of them). UVR swaps the first two rows after separating (demix_demucs, as UVR5
+    did), so the standard four and six stem models give DEMUCS_4_SOURCE_MAPPER and
+    DEMUCS_6_SOURCE_MAPPER exactly, in the same order."""
+    rows = list(range(len(sources)))
+    if len(rows) >= 2:
+        rows[0], rows[1] = 1, 0
+    pairs = [(str(name).strip().capitalize(), row) for name, row in zip(sources, rows)]
+    return dict(sorted(pairs, key=lambda pair: pair[1]))
+
+
 def secondary_stem(stem: str) -> str:
     """The complementary stem name (Vocals -> Instrumental, Drums -> No Drums)."""
     stem = stem if stem else NO_STEM
@@ -485,18 +499,27 @@ BULLETIN_CHECK = "https://raw.githubusercontent.com/TRvlvr/application_data/main
 DEMUCS_MODEL_NAME_DATA_LINK = "https://raw.githubusercontent.com/TRvlvr/application_data/main/demucs_model_data/model_name_mapper.json"
 MDX_MODEL_NAME_DATA_LINK = "https://raw.githubusercontent.com/TRvlvr/application_data/main/mdx_model_data/model_name_mapper.json"
 
+# ---------------------------------------------------------------- UVR6's own notices
+# The update notice and the bulletin of UVR6. UVR5 reads neither, and UVR6 never reads UVR5's
+# update notice, so each application is told about its own updates only (uvr6/update_check.py).
+UVR6_DATA_LINK = "https://raw.githubusercontent.com/Anjok07/uvr6_application_data/main/"
+UPDATE_NOTICE_LINK = UVR6_DATA_LINK + "update_notice.json"
+UVR6_BULLETIN_LINK = UVR6_DATA_LINK + "bulletin.txt"
+
 # ---------------------------------------------------------------- download repos (UVR5 values)
 NORMAL_REPO = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/"
 UPDATE_REPO = "https://github.com/TRvlvr/model_repo/releases/download/uvr_update_patches/"
 
 # ---------------------------------------------------------------- project links (UVR5 values)
 UVR_GITHUB_LINK = "https://github.com/Anjok07/ultimatevocalremovergui"
+UVR_RELEASES_LINK = UVR_GITHUB_LINK + "/releases/latest"
 ISSUE_LINK = "https://github.com/Anjok07/ultimatevocalremovergui/issues/new"
 DONATE_LINK_BMAC = "https://www.buymeacoffee.com/uvr5"
 DONATE_LINK_PATREON = "https://www.patreon.com/uvr"
 
 # ---------------------------------------------------------------- help window links (UVR5 menu_help values)
 XMINUS_LINK = "https://x-minus.pro/ai"
+UVR_ONLINE_LINK = "https://uvronline.app/ai"
 MVSEP_LEADERBOARD_LINK = "https://mvsep.com/quality_checker/leaderboard.php"
 FFMPEG_INSTALL_LINK = "https://www.wikihow.com/Install-FFmpeg-on-Windows"
 RUBBERBAND_LINK = "https://breakfastquay.com/rubberband/"

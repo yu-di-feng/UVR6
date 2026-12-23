@@ -215,6 +215,7 @@ SEVERE_LATE_SHARE = 0.8     # the share of very late ticks (twice the interval) 
 PROMOTE_AFTER_SECONDS = 8.0 # a quiet spell this long steps the tier back up (hysteresis)
 STATIC_HOLD_SECONDS = 12.0  # how long the banner stands still after severe pressure before it tries again
 MONITOR_INTERVAL_MS = 250   # the event loop monitor's own tick
+FRONT_CHECK_MS = 1000       # how often Windows is asked which program is in front (see foreground_elsewhere)
 HOLD_WAVES_UNDER_UI = True  # the waves hold while a list or menu is open or another UVR window is in front
 LOOP_LAG_BUSY_MS = 120      # an event loop this late is treated as heavy processing
 RECOVER_AFTER = 45          # ticks before a step up, roughly PROMOTE_AFTER_SECONDS * fps
@@ -829,6 +830,73 @@ class RateController:
         return f"{self.fps} fps (tier {self.index}, ceiling {self.ceiling_index}, {'static' if self.is_static else 'moving'})"
 
 
+_user32 = None
+
+
+def foreground_elsewhere() -> bool:
+    """True when Windows has another program's window in front. Qt's application state misses one case: a
+    window that opened without ever being activated (an installer starting UVR6 at its end while its own window
+    keeps the focus) is never told it lost a focus it never had, so Qt goes on calling the application active
+    and the lines go on moving behind other programs. False elsewhere than Windows, and when Windows gives no
+    answer (between two windows): then Qt's state stands. Never raises."""
+    global _user32
+    import sys
+
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        import os
+        from ctypes import wintypes
+
+        if _user32 is None:
+            dll = ctypes.WinDLL("user32")         # its own copy: the types set here change no other caller
+            dll.GetForegroundWindow.argtypes = []
+            dll.GetForegroundWindow.restype = wintypes.HWND
+            dll.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            dll.GetWindowThreadProcessId.restype = wintypes.DWORD
+            _user32 = dll
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        pid = wintypes.DWORD(0)
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value != 0 and pid.value != os.getpid()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_coregraphics = None
+
+
+def screen_asleep() -> bool:
+    """True when macOS says the main display sleeps (its sleep timer, a locked screen gone dark). Qt goes on
+    drawing a window that is in front of a sleeping display, and with nothing to hold it to the screen's rate:
+    the lines' layer drew about 8,000 frames a second for nobody and kept half a processor core busy (measured
+    in the built app, 14 December 2026). False elsewhere than macOS, and when macOS gives no answer: then Qt's
+    state stands. Never raises."""
+    global _coregraphics
+    import sys
+
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+        import ctypes.util
+
+        if _coregraphics is None:
+            dll = ctypes.CDLL(ctypes.util.find_library("CoreGraphics")
+                              or "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            dll.CGMainDisplayID.argtypes = []
+            dll.CGMainDisplayID.restype = ctypes.c_uint32
+            dll.CGDisplayIsAsleep.argtypes = [ctypes.c_uint32]
+            dll.CGDisplayIsAsleep.restype = ctypes.c_int
+            _coregraphics = dll
+        return bool(_coregraphics.CGDisplayIsAsleep(_coregraphics.CGMainDisplayID()))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class BannerWidget(QWidget):
     theme_switch_requested = Signal()   # the sun / moon switch was clicked
     _toggle_locked = False              # a class default: _retranslate runs from __init__ before the attribute is set
@@ -956,6 +1024,24 @@ class BannerWidget(QWidget):
         if app is not None:
             # a method, not a lambda: Qt drops the connection when the banner is destroyed
             app.applicationStateChanged.connect(self._on_application_state)
+        # on Windows, Windows' own word on which program is in front, once a second while the banner is shown
+        # (see foreground_elsewhere): a window that opened without the focus would animate behind other programs
+        self._front: QTimer | None = None
+        self._front_last = False
+        if app is not None and app.platformName() == "windows":
+            self._front = QTimer(self)
+            self._front.setTimerType(Qt.VeryCoarseTimer)
+            self._front.setInterval(FRONT_CHECK_MS)
+            self._front.timeout.connect(self._front_tick)
+        # on macOS, macOS' own word on whether the display sleeps, once a second while the banner is shown (see
+        # screen_asleep): in front of a dark screen Qt still calls the application active
+        self._dark: QTimer | None = None
+        self._dark_last = False
+        if app is not None and app.platformName() == "cocoa":
+            self._dark = QTimer(self)
+            self._dark.setTimerType(Qt.VeryCoarseTimer)
+            self._dark.setInterval(FRONT_CHECK_MS)
+            self._dark.timeout.connect(self._dark_tick)
         self.rescale()
 
     # --- public API -------------------------------------------------------------------------
@@ -1405,7 +1491,7 @@ class BannerWidget(QWidget):
             state = app.applicationState()
             if state in (Qt.ApplicationSuspended, Qt.ApplicationHidden):
                 return False
-            if state == Qt.ApplicationInactive and app.platformName() != "offscreen":
+            if self._in_background(app):
                 return False   # another application is in front: a still banner costs nothing
         return True
 
@@ -1419,7 +1505,32 @@ class BannerWidget(QWidget):
         if window is not None and window.isMinimized():
             return False
         app = QGuiApplication.instance()
-        return app is not None and app.applicationState() == Qt.ApplicationInactive and app.platformName() != "offscreen"
+        return app is not None and self._in_background(app)
+
+    def _in_background(self, app) -> bool:
+        """Another application is in front: Qt's application state says so, or on Windows Windows does (a window
+        that opened without the focus is never told it does not have it). On macOS a sleeping display counts
+        the same: nobody sees the banner (screen_asleep)."""
+        name = app.platformName()
+        if name == "offscreen":
+            return False
+        if app.applicationState() == Qt.ApplicationInactive:
+            return True
+        if name == "cocoa" and screen_asleep():
+            return True
+        return name == "windows" and foreground_elsewhere()
+
+    def _front_tick(self) -> None:
+        elsewhere = foreground_elsewhere()
+        if elsewhere != self._front_last:
+            self._front_last = elsewhere
+            self._update_timer()
+
+    def _dark_tick(self) -> None:
+        asleep = screen_asleep()
+        if asleep != self._dark_last:
+            self._dark_last = asleep
+            self._update_timer()
 
     def _apply_ceiling(self) -> None:
         """The cap on the tier from outside: a job running, or an event loop running late."""
@@ -1524,6 +1635,12 @@ class BannerWidget(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if self._front is not None:
+            self._front_last = foreground_elsewhere()
+            self._front.start()
+        if self._dark is not None:
+            self._dark_last = screen_asleep()
+            self._dark.start()
         if self._gpu is not None:
             self._gpu.on_show()
         self._update_timer()
@@ -1531,6 +1648,10 @@ class BannerWidget(QWidget):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        if self._front is not None:
+            self._front.stop()
+        if self._dark is not None:
+            self._dark.stop()
         self._update_timer()        # stopped, and resting: shown again, it starts from the resting frame
 
     def changeEvent(self, event) -> None:
@@ -2684,6 +2805,12 @@ class BannerWidget(QWidget):
         w, h = self.width(), self.height()
         p = QPainter(self)
         if self._gpu is not None:
+            rest = self._gpu.rest_picture()
+            if rest is not None:
+                # the view rests while the lines stand still: its last frame, the same pixels
+                p.drawImage(QPointF(0, 0), rest)
+                p.end()
+                return
             # under the graphics card's view (a picture of the window, a moment before the view shows): the same
             # banner, its lines where the view draws them
             kept = self._gpu_paint_state()

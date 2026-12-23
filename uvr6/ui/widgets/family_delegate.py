@@ -34,6 +34,9 @@ from uvr6.ui import pixel_snap, theme
 FAMILY_ROLE = Qt.UserRole + 1
 FAVORITE_ROLE = Qt.UserRole + 2     # True on a row of a favorite model: a filled star leads the name
 STARRABLE_ROLE = Qt.UserRole + 3    # True on a row that can be starred (a model, not an action or a separator)
+# the English tag of a model that is not installed and that UVR can't download ("Sign in"): its
+# name is grayed out and the tag, translated, stands where a model's network stands (ModelCombo)
+LOCKED_ROLE = Qt.UserRole + 4
 
 
 class FamilyDelegate(QStyledItemDelegate):
@@ -121,7 +124,10 @@ class FamilyDelegate(QStyledItemDelegate):
         if state is None:
             return False
         new_state = Qt.Unchecked if Qt.CheckState(state) == Qt.Checked else Qt.Checked
-        return model.setData(index, new_state, Qt.CheckStateRole)
+        # the plain number, as setCheckState keeps it: PySide6 6.9 (the Intel Mac build, the last one
+        # for macOS 12) keeps an enum handed to a QListWidget's model as a Python object Qt cannot read,
+        # so the row painted as chosen while item.checkState() stayed Unchecked
+        return model.setData(index, new_state.value, Qt.CheckStateRole)
 
     @staticmethod
     def is_separator(index: QModelIndex) -> bool:
@@ -178,6 +184,10 @@ class FamilyDelegate(QStyledItemDelegate):
             style.drawPrimitive(QStyle.PE_PanelItemViewItem, opt, painter, opt.widget)
         if self.row_toggles:
             self._tint_ticked(painter, option, index)
+        locked = bool(index.data(LOCKED_ROLE))
+        if locked:
+            painter.save()
+            painter.setOpacity(0.55)        # grayed out, as the Download Center fades a row it can't tick
         text_rect = QRect(opt.rect)
         if starrable:
             from uvr6.ui import icons
@@ -201,9 +211,11 @@ class FamilyDelegate(QStyledItemDelegate):
         # three pieces, star and tag one shade and the name a deeper one
         narrowed.state &= ~(QStyle.State_Selected | QStyle.State_MouseOver)
         super().paint(painter, narrowed, index)
+        if locked:
+            painter.restore()               # the tag says why the row is gray: it is drawn whole, in the dim text
         if family:
             painter.save()
-            painter.setPen(QColor(t.text_faint if not (opt.state & QStyle.State_Selected) else t.text_dim))
+            painter.setPen(QColor(t.text_faint if not (opt.state & QStyle.State_Selected) and not locked else t.text_dim))
             # the tag ends a clear margin before the row's edge (the scrollbar, the frame)
             margin = theme.pixel(10) if self.fit else theme.pixel(6)
             painter.drawText(QRect(text_rect.right(), opt.rect.top(), family_width - margin, opt.rect.height()),
@@ -412,4 +424,4 @@ class FamilyDelegate(QStyledItemDelegate):
         return size
 
 
-__all__ = ["FamilyDelegate", "FAMILY_ROLE", "FAVORITE_ROLE", "STARRABLE_ROLE"]
+__all__ = ["FamilyDelegate", "FAMILY_ROLE", "FAVORITE_ROLE", "STARRABLE_ROLE", "LOCKED_ROLE"]

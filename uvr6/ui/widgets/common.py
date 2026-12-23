@@ -480,6 +480,9 @@ class OptionCombo(QComboBox):
         self._menu_like = False
         if editable:
             self.setEditable(True)
+            # on macOS Qt gives a box that becomes editable WheelFocus again (QComboBox::setEditable),
+            # which undid the line above for every number box there. Set it once more, a no-op elsewhere
+            self.setFocusPolicy(Qt.StrongFocus)
             self.setInsertPolicy(QComboBox.NoInsert)
             self.lineEdit().setAlignment(Qt.AlignLeft)
         if options is not None:
@@ -685,6 +688,8 @@ class OptionCombo(QComboBox):
         painter = QStylePainter(self)
         option = QStyleOptionComboBox()
         self.initStyleOption(option)
+        if self.currentIndex() < 0 and self.placeholderText():
+            option.currentText = self.placeholderText()      # nothing chosen yet: the hint, as Qt's own box shows it
         field = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
         option.currentText = self.fontMetrics().elidedText(option.currentText, Qt.TextElideMode.ElideRight, max(8, field.width() - 4))
         painter.drawComplexControl(QStyle.CC_ComboBox, option)
@@ -858,10 +863,15 @@ class SwitchCombo(OptionCombo):
 class ModelCombo(OptionCombo):
     """A model picker: the models, a separator, then the action rows UVR5 put
     at the bottom of every model dropdown (Install Model, Edit Model Config,
-    Open Model Folder, Download More Models)."""
+    Open Model Folder, Download More Models).
+
+    A model UVR can't download and that is not installed (MuScriptor, whose makers ask for a
+    sign-in) can be listed after the models: grayed out, its tag where a network stands. Choosing it
+    keeps the model that was chosen and asks for the way to get it (``locked_chosen``)."""
 
     action_triggered = Signal(str)
     model_selected = Signal(str)
+    locked_chosen = Signal(str)       # the name of a grayed out model that was chosen
 
     SEPARATOR = "separator"
 
@@ -870,6 +880,7 @@ class ModelCombo(OptionCombo):
         self.placeholder = placeholder
         self._models: list[str] = []
         self._actions: list[str] = []
+        self._locked: list[str] = []
         self._last_model = placeholder
         self.currentIndexChanged.connect(self._on_index_changed)
 
@@ -877,11 +888,13 @@ class ModelCombo(OptionCombo):
         return len(self._models)        # the placeholder and the models: the keys never reach an action row
 
     def set_models(self, models: list[str], actions: list[str], current: str | None = None,
-                   families: dict | None = None) -> None:
+                   families: dict | None = None, locked: dict | None = None) -> None:
         """``families`` (name -> network tag) shows each model with its tag, by network then name, as
-        the Separation list does."""
+        the Separation list does. ``locked`` (name -> the English text of its tag, "Sign in")
+        lists models that are not installed and that UVR can't download, grayed out after the models."""
         self._models = list(models)
         self._actions = list(actions)
+        self._locked = [name for name in (locked or {}) if name not in self._models]
         self.blockSignals(True)
         if families is not None:
             self.set_model_rows([self.placeholder], [(m, m, families.get(m, "")) for m in self._models])
@@ -890,6 +903,18 @@ class ModelCombo(OptionCombo):
             self.clear()
             self.addItem(self.placeholder)
             self.addItems(self._models)
+        if self._locked:
+            from uvr6.ui.widgets.family_delegate import FAMILY_ROLE, LOCKED_ROLE, STARRABLE_ROLE, FamilyDelegate
+
+            if not isinstance(self.itemDelegate(), FamilyDelegate):
+                self.setItemDelegate(FamilyDelegate(self, stars=False))
+            for name in self._locked:
+                self.addItem(name)
+                row = self.count() - 1
+                self.setItemData(row, True, self.MODEL_ROW_ROLE)      # a model's name: never translated
+                self.setItemData(row, False, STARRABLE_ROLE)
+                self.setItemData(row, locked[name], LOCKED_ROLE)
+                self._say_locked(row)
         if self._actions:
             self.insertSeparator(self.count())
             for action in self._actions:
@@ -908,8 +933,40 @@ class ModelCombo(OptionCombo):
     def current_model(self) -> str:
         return self._last_model
 
+    def locked_models(self) -> list[str]:
+        """The grayed out models the list shows (not installed, UVR can't download them)."""
+        return list(self._locked)
+
+    def _say_locked(self, row: int) -> None:
+        """The tag and the tooltip of a grayed out row, in the language shown."""
+        from uvr6.ui.widgets.family_delegate import FAMILY_ROLE, LOCKED_ROLE
+        from uvr6.ui.dialogs.gated_model import CLICK_FOR_STEPS
+
+        tag = tr(self.itemData(row, LOCKED_ROLE) or "")
+        self.setItemData(row, tag, FAMILY_ROLE)
+        name = self.itemText(row)
+        # rich text, so the hint wraps at a readable width
+        self.setItemData(row, tooltip_html([f"{name}   {tag}", tr(CLICK_FOR_STEPS)]), Qt.ToolTipRole)
+
+    def _retranslate_items(self) -> None:
+        super()._retranslate_items()
+        from uvr6.ui.widgets.family_delegate import LOCKED_ROLE
+
+        for row in range(self.count()):
+            if self.itemData(row, LOCKED_ROLE):
+                self._say_locked(row)
+
     def _on_index_changed(self, index: int) -> None:
         text = self.itemText(index)
+        if text in self._locked:
+            from uvr6.ui.widgets.family_delegate import LOCKED_ROLE
+
+            if self.itemData(index, LOCKED_ROLE):
+                # nothing to choose yet: the model that was chosen stays, and the window says how to get this one
+                self.select_model(self._last_model)
+                if not self._navigating:
+                    self.locked_chosen.emit(text)
+                return
         if text in self._actions:
             # restore the previous model, then let the window handle the action
             self.select_model(self._last_model)
@@ -1105,6 +1162,7 @@ class ConsoleWidget(QPlainTextEdit):
         self._min_height: int | None = None
         self._header = ""           # UVR5's first line ("Ultimate Vocal Remover v6 [date time]")
         self._notes = ConsoleNoteColors(self.document())
+        self._strip = 0             # the height kept free under the text for the corner's line (time_left.py)
         theme.notifier.changed.connect(self.rescale)
         self.rescale()
 
@@ -1177,6 +1235,20 @@ class ConsoleWidget(QPlainTextEdit):
         self._min_height = None if pixels is None else max(theme.pixel(32), int(pixels))
         self.rescale()
         self.updateGeometry()
+
+    def keep_strip(self, pixels: int) -> None:
+        """Keep this height free under the text. A console that showed its end still shows it."""
+        if pixels == self._strip:
+            return
+        bar = self.verticalScrollBar()
+        at_end = bar.value() >= bar.maximum()
+        self._strip = int(pixels)
+        self.setViewportMargins(0, 0, 0, self._strip)
+        if at_end:
+            bar.setValue(bar.maximum())
+
+    def strip(self) -> int:
+        return self._strip
 
     def rows_height(self, rows: int) -> int:
         """The height that shows ``rows`` lines of text: the lines at the console's font, the document

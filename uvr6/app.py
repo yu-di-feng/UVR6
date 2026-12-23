@@ -112,6 +112,9 @@ def build_context(paths: AppPaths):
 
     settings_store = SettingsStore(paths)
     settings = settings_store.load()
+    from uvr6.ui import language_packs
+
+    language_packs.set_packs_dir(paths.languages_dir)
 
     presets = PresetStore(paths)
     copied = presets.migrate_legacy()
@@ -124,6 +127,10 @@ def build_context(paths: AppPaths):
     binder = SettingsBinder(settings)
     hints = HoverHint()
     hints.set_enabled(bool(settings.help_hints_var))
+    # a help hint shows only once the pointer rests on a control, never the moment it passes over one
+    from uvr6.ui import hint_pace
+
+    hint_pace.install()
 
     from uvr6.models.favorites import FavoriteStore
 
@@ -203,6 +210,30 @@ def _configure_logging(debug: bool, paths: AppPaths) -> None:
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
     if not debug:
         logging.getLogger("uvr6.audio.spec_utils").setLevel(logging.WARNING)
+    _log_uncaught()
+
+
+def _log_uncaught() -> None:
+    """An error no code caught (a click's handler that raised: Qt hands it to sys.excepthook) goes into
+    uvr6.log. The windowed build has no console, so such an error vanished and the click simply did
+    nothing (a tester's Start with Align Inputs, 13 December 2026). Another hook already set (a test
+    runner's) is still called after."""
+    previous = sys.excepthook
+    if getattr(previous, "uvr_logs", False):
+        return
+
+    def hook(kind, value, trace):
+        if not issubclass(kind, KeyboardInterrupt):
+            try:
+                logging.getLogger("uvr6").error("an error no code caught", exc_info=(kind, value, trace))
+            except Exception:  # noqa: BLE001
+                pass
+            if previous is sys.__excepthook__:
+                return          # already in the log (and on the console, when there is one)
+        previous(kind, value, trace)
+
+    hook.uvr_logs = True
+    sys.excepthook = hook
 
 
 def freeze_startup_objects(collect: bool = False) -> None:
@@ -236,6 +267,10 @@ def keep_widgets_plain() -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    # UVR says it is running (a named mutex) for as long as it runs, so an installer can see it
+    from uvr6 import app_update
+
+    app_update.hold_running_mutex()
 
     # The splash: one window in a process of its own, the same in the installed
     # build and the dev build, with a load bar that follows the real steps of this function. The
@@ -275,6 +310,10 @@ def main(argv: list[str] | None = None) -> int:
         # offline, a read only place): a plain message, never a raw error
         stages.close()
         return _say_no_user_data_folder(args.user_data_dir, error)
+    # before the crash log is opened: did the last session end in a crash (uvr6/crash_notice.py)
+    from uvr6 import crash_notice
+
+    last_crash = crash_notice.begin_session(paths)
     _configure_logging(args.debug, paths)
     # the AMD build: integrated graphics beside a real Radeon card are hidden before torch loads
     from uvr6.inference import amd_setup
@@ -349,10 +388,17 @@ def main(argv: list[str] | None = None) -> int:
     # asked once on a computer with UVR5: bring its models and settings over.
     # Only the real application asks, never a window a test builds
     window.offer_uvr5_import_soon()
+    # and, at the start after a crash, the offer to save a report of it
+    window.offer_crash_report_soon(last_crash)
+    # and, until it was answered once, whether UVR may update itself (a minute and a half in)
+    window.offer_auto_update_question_soon()
     if stages.durations():
         log.info("the steps of this start: %s", stages.describe())
     # at close: the logo as this theme shows it and the times of the steps above, for the next splash
     app.aboutToQuit.connect(lambda: splash_window.remember(paths.user_data_dir, stages))
+    # closed by Windows (a sign out, a shut down) or by an installer: an update waiting for the close is
+    # never started then, it waits for a close by the user
+    app.commitDataRequest.connect(lambda *_: app_update.cancel_install_at_close())
     # Once the window is up, the objects of startup (the modules, the widgets) move
     # to the permanent generation. The garbage collections a job runs at its end and at a model
     # switch then walk only what the job allocated, instead of the quarter million objects of the
@@ -367,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
         window._background.append(probe)
 
     code = app.exec()
+    crash_notice.end_session()      # closed properly: the next start has nothing to ask
     # a worker the closed window detached (the DSP warm up of a window closed seconds after it
     # opened) finishes before the interpreter tears the modules down
     from uvr6.ui.workers import wait_for_background
@@ -380,6 +427,17 @@ def main(argv: list[str] | None = None) -> int:
         logging.shutdown()
         sys.stdout.flush()
         sys.stderr.flush()
+        os._exit(code)
+    # Update UVR Automatically: a patch downloaded during the session installs now, with no window.
+    # The patch replaces UVR.exe, so once it has started this process ends at once and lets go of its
+    # files before the installer reaches them (the settings are saved and every thread has ended)
+    if app_update.run_install_at_close(log_file=Path(paths.logs_dir) / "update_install.log"):
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:  # noqa: BLE001 (a windowed build has no console)
+                pass
         os._exit(code)
     return code
 
