@@ -104,7 +104,7 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "UVR6",
         "CFBundleDisplayName": "Ultimate Vocal Remover 6",
-        "CFBundleShortVersionString": "6.0.0",
+        "CFBundleShortVersionString": "6.0.3",
         "NSHighResolutionCapable": True,
         "LSApplicationCategoryType": "public.app-category.music",
         "NSHumanReadableCopyright": "MIT License — Ultimate Vocal Remover contributors",
